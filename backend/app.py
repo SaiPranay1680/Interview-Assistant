@@ -1,4 +1,4 @@
-from flask import Flask,request,jsonify
+from flask import Flask, request, jsonify, Response, send_from_directory
 from flask_cors import CORS
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
@@ -11,7 +11,7 @@ import requests
 import tempfile
 import json
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 MURF_API_KEY = os.getenv("MURF_API_KEY")
@@ -20,7 +20,7 @@ aai.settings.api_key = ASSEMBLYAI_API_KEY
 checkpointer = InMemorySaver()
 
 model = init_chat_model(
-    "google_genai:gemini-2.5-flash",
+    "google_genai:gemini-3.5-flash-lite",
     api_key=GOOGLE_API_KEY
 )
 
@@ -33,7 +33,7 @@ agent = create_agent(
 checkpointer = ""
 
 model = init_chat_model(
-    "google_genai:gemini-2.5-flash",
+    "google_genai:gemini-3.5-flash-lite",
     api_key=GOOGLE_API_KEY
 )
 
@@ -70,8 +70,20 @@ FEEDBACK_PROMPT = """Based on our complete interview conversation, provide detai
     Be specific - reference ACTUAL things they said during the interview."""
 
 
+FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
+
 app = Flask(__name__)
 CORS(app, expose_headers=['X-Question-Number', 'X-Interview-Complete'])
+
+
+@app.route("/")
+def serve_index():
+    return send_from_directory(FRONTEND_DIR, "index.html")
+
+
+@app.route("/<path:filename>")
+def serve_frontend(filename):
+    return send_from_directory(FRONTEND_DIR, filename)
 
 
 def stream_audio(text):
@@ -221,4 +233,6 @@ def get_feedback():
     return jsonify({"success": True, "feedback": feedback})
 
 
-app.run(debug=True, port=5000)
+if __name__ == "__main__":
+    port = int(os.getenv("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=True)

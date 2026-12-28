@@ -293,7 +293,7 @@ function stopRecording() {
 
 // ========== API FUNCTIONS ==========
 
-const startInterviewApiUrl = "http://127.0.0.1:5000/start-interview";
+const startInterviewApiUrl = "/start-interview";
 
 
 async function startInterview() {
@@ -308,6 +308,14 @@ async function startInterview() {
             body: JSON.stringify({ subject: currentSubject })
         });
         
+        if (!response.ok) {
+            recordingStatus.textContent = "Interview failed to start";
+            hideSpeakingBubble();
+            recordBtn.classList.add("hidden");
+            startInterviewBtn.classList.remove("hidden");
+            return;
+        }
+
         const contentType = response.headers.get("content-type");
         
         if (contentType && contentType.includes("text/plain")) {
@@ -328,7 +336,7 @@ async function startInterview() {
     }
 }
 
-const submitAnswerApiUrl = "http://127.0.0.1:5000/submit-answer";
+const submitAnswerApiUrl = "/submit-answer";
 
 
 async function submitAnswer() {
@@ -401,7 +409,7 @@ async function endInterview() {
     await getFeedback();
 }
 
-const getFeedbackApiUrl = "http://127.0.0.1:5000/get-feedback";
+const getFeedbackApiUrl = "/get-feedback";
 
 async function getFeedback() {
     showFeedbackSection();
