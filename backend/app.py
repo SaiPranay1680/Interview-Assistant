@@ -1,19 +1,22 @@
-from flask import Flask,request
+from flask import Flask,request,jsonify
 from flask_cors import CORS
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents import create_agent
+import assemblyai as aai
 import os
 import base64
 import requests
+import tempfile
 import json
 
 load_dotenv()
 
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 MURF_API_KEY = os.getenv("MURF_API_KEY")
-
+ASSEMBLYAI_API_KEY = os.getenv("ASSEMBLYAI_API_KEY")
+aai.settings.api_key = ASSEMBLYAI_API_KEY
 checkpointer = InMemorySaver()
 
 model = init_chat_model(
@@ -26,6 +29,15 @@ agent = create_agent(
     tools=[],
     checkpointer=checkpointer
 )
+
+checkpointer = ""
+
+model = init_chat_model(
+    "google_genai:gemini-2.5-flash",
+    api_key=GOOGLE_API_KEY
+)
+
+agent = ""
 
 question_count = 0
 current_subject = ""
@@ -46,9 +58,20 @@ CRITICAL: Read the conversation history carefully. Only acknowledge what the can
 
 Keep it short, conversational, and adaptive!"""
 
+FEEDBACK_PROMPT = """Based on our complete interview conversation, provide detailed feedback as JSON only:
+    {{
+    "subject": "<topic>",
+    "candidate_score": <1-5>,
+    "feedback": "<detailed strengths with specific examples 
+    from their ACTUAL answers>",
+    "areas_of_improvement": "<constructive suggestions based 
+    on gaps you noticed>"
+    }}
+    Be specific - reference ACTUAL things they said during the interview."""
+
 
 app = Flask(__name__)
-CORS(app)
+CORS(app, expose_headers=['X-Question-Number', 'X-Interview-Complete'])
 
 
 def stream_audio(text):
@@ -101,6 +124,101 @@ def start_interview():
     question = response["messages"][-1].text
     print(f"\n[Question {question_count}] {question}")
     return stream_audio(question), {"Content-Type": "text/plain"}
+
+def speech_to_text(audio_path):
+  """Convert audio file to text using AssemblyAI"""
+  transcriber = aai.Transcriber()
+  config = aai.TranscriptionConfig(
+        speech_models=["universal-3-pro", "universal-2"],
+        language_detection=True, speaker_labels=True,
+    )
+  transcript = transcriber.transcribe(audio_path, config=config)
+  return transcript.text if transcript.text else ""
+
+
+
+@app.route("/submit-answer", methods=["POST"])
+def submit_answer():
+    """Process user's answer and generate next question"""
+    global question_count
+    
+    audio_file = request.files["audio"]
+    
+    temp_path = tempfile.NamedTemporaryFile(delete=False, suffix=".webm").name
+    audio_file.save(temp_path)
+    
+    answer = speech_to_text(temp_path)
+    os.unlink(temp_path)
+    
+    if not answer or answer.strip() == "":
+        answer = "[Candidate provided a verbal response]"
+    
+    print(f"[Answer {question_count}] {answer}")
+    
+    config = {"configurable": {"thread_id": thread_id}}
+    
+    agent.invoke({"messages": [{"role": "user", "content": answer}]}, config=config)
+    
+    if question_count >= 5:
+        response = agent.invoke({
+            "messages": [{"role": "user", "content": "That was the 5th question. Briefly acknowledge their ACTUAL answer and let them know the interview is complete. Keep it SHORT."}]
+        }, config=config)
+        
+        closing_message = response["messages"][-1].text
+        print(f"\n[Closing] {closing_message}")
+        
+        return Response(
+            stream_audio(closing_message),
+            mimetype='text/plain',
+            headers={'X-Interview-Complete': 'true'}
+        )
+    
+    question_count += 1
+    
+    prompt = f"""The candidate just answered question {question_count - 1}.
+
+Look at their ACTUAL answer above. Do NOT assume or make up what they said.
+
+Now ask question {question_count} of 5:
+1. Briefly acknowledge what they ACTUALLY said (1 sentence) - quote their exact words if needed
+2. Ask your next question that builds on their REAL response (1-2 sentences)
+3. If they said "I don't know" or gave a wrong answer, acknowledge that and ask something simpler
+4. Keep the TOTAL response under 3 sentences
+
+Be conversational but CONCISE. Only reference what they truly said."""
+    
+    response = agent.invoke({"messages": [{"role": "user", "content": prompt}]}, config=config)
+    
+    question = response["messages"][-1].text
+    print(f"\n[Question {question_count}] {question}")
+    
+    return Response(
+        stream_audio(question),
+        mimetype='text/plain',
+        headers={'X-Question-Number': str(question_count)}
+    )
+
+
+@app.route("/get-feedback", methods=["POST"])
+def get_feedback():
+    """Generate detailed interview feedback"""
+    config = {"configurable": {"thread_id": thread_id}}
+    response = agent.invoke({
+        "messages": [
+        {
+            "role": "user", 
+            "content": f"{FEEDBACK_PROMPT}\n\nReview our complete {current_subject} interview conversation and provide detailed feedback."
+        }
+        ]
+    }, config=config)
+    text = response["messages"][-1].text
+    print(f"\n[Feedback Generated]\n{text}\n")
+    cleaned = text.strip()
+    if "```" in cleaned:
+        cleaned = cleaned.split("```")[1].replace("json", "").strip()
+    feedback = json.loads(cleaned)
+
+    return jsonify({"success": True, "feedback": feedback})
 
 
 app.run(debug=True, port=5000)
