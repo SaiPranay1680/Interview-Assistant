@@ -86,8 +86,10 @@ def serve_frontend(filename):
     return send_from_directory(FRONTEND_DIR, filename)
 
 
-def stream_audio(text):
-    BASE_URL = "https://global.api.murf.ai/v1/speech/stream"
+MURF_TTS_URL = "https://us-east.api.murf.ai/v1/speech/stream"
+
+
+def fetch_speech(text):
     payload = {
         "text": text,
         "voiceId": "en-US-natalie",
@@ -96,17 +98,23 @@ def stream_audio(text):
         "sampleRate": 24000,
         "format": "MP3",
     }
-
     headers = {
         "Content-Type": "application/json",
         "api-key": MURF_API_KEY
     }
     response = requests.post(
-        BASE_URL,
+        MURF_TTS_URL,
         headers=headers,
         data=json.dumps(payload),
         stream=True
     )
+    if response.status_code != 200:
+        print(f"[Murf Error] {response.status_code} {response.text}")
+        return None
+    return response
+
+
+def stream_audio(response):
     for chunk in response.iter_content(chunk_size=4096):
         if chunk:
             yield base64.b64encode(chunk).decode("utf-8") + "\n"
@@ -135,7 +143,10 @@ def start_interview():
     }, config=config)
     question = response["messages"][-1].text
     print(f"\n[Question {question_count}] {question}")
-    return stream_audio(question), {"Content-Type": "text/plain"}
+    speech = fetch_speech(question)
+    if speech is None:
+        return jsonify({"success": False, "error": "Text-to-speech failed"}), 502
+    return stream_audio(speech), {"Content-Type": "text/plain"}
 
 def speech_to_text(audio_path):
   """Convert audio file to text using AssemblyAI"""
@@ -178,9 +189,12 @@ def submit_answer():
         
         closing_message = response["messages"][-1].text
         print(f"\n[Closing] {closing_message}")
+        speech = fetch_speech(closing_message)
+        if speech is None:
+            return jsonify({"success": False, "error": "Text-to-speech failed"}), 502
         
         return Response(
-            stream_audio(closing_message),
+            stream_audio(speech),
             mimetype='text/plain',
             headers={'X-Interview-Complete': 'true'}
         )
@@ -203,9 +217,12 @@ Be conversational but CONCISE. Only reference what they truly said."""
     
     question = response["messages"][-1].text
     print(f"\n[Question {question_count}] {question}")
+    speech = fetch_speech(question)
+    if speech is None:
+        return jsonify({"success": False, "error": "Text-to-speech failed"}), 502
     
     return Response(
-        stream_audio(question),
+        stream_audio(speech),
         mimetype='text/plain',
         headers={'X-Question-Number': str(question_count)}
     )
